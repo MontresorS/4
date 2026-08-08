@@ -1,0 +1,487 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowRight, Eye, Pause, Play, RotateCcw, Volume2, X, Music, MapPin, Shuffle } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { CATEGORY_BY_KEY } from "@/data/questions";
+import { LIFELINES, useGame, type LifelineKey, type Outcome } from "./state";
+import { CircleTimer, LifelineChip, LifelineIcon } from "./ui";
+import { cn } from "@/lib/utils";
+
+const MAIN = 60;
+const SECOND = 10;
+const CALL = 30;
+const MAX_AUDIO_PLAYS = 2; // تشغيلة أولى + إعادة واحدة فقط
+const WADDA7_STEPS = [600, 400, 200] as const;
+
+/** hash ثابت من نص — لتوليد عشوائية ثابتة لكل سؤال */
+function hashStr(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
+const LOGO_MASKS: { left: number; top: number; w: number; h: number }[][] = [
+  [
+    { left: 0, top: 0, w: 58, h: 58 },
+    { left: 55, top: 55, w: 45, h: 45 },
+  ],
+  [
+    { left: 45, top: 0, w: 55, h: 62 },
+    { left: 0, top: 58, w: 52, h: 42 },
+  ],
+  [
+    { left: 18, top: 0, w: 62, h: 48 },
+    { left: 0, top: 55, w: 48, h: 45 },
+  ],
+  [
+    { left: 0, top: 22, w: 52, h: 56 },
+    { left: 58, top: 0, w: 42, h: 48 },
+  ],
+];
+
+export default function QuestionView() {
+  const { state, dispatch, activeCell } = useGame();
+  const active = state.active;
+  const [revealed, setRevealed] = useState(false);
+  const [stage, setStage] = useState<"main" | "second" | "over">("main");
+  const [seconds, setSeconds] = useState(MAIN);
+  const [running, setRunning] = useState(true);
+  const [call, setCall] = useState<number | null>(null);
+  const [plays, setPlays] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [clarify, setClarify] = useState(0); // وضح شوية: 0→600، 1→400، 2→200
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const stageRef = useRef(stage);
+  stageRef.current = stage;
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+      audioRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!running || revealed) return;
+    const id = window.setInterval(() => {
+      if (call !== null) {
+        setCall((c) => {
+          if (c === null) return c;
+          if (c <= 1) return null;
+          return c - 1;
+        });
+        return;
+      }
+      setSeconds((s) => {
+        if (s > 1) return s - 1;
+        if (stageRef.current === "main") {
+          setStage("second");
+          return SECOND;
+        }
+        setStage("over");
+        setRunning(false);
+        return 0;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [running, revealed, call]);
+
+  if (!active || !activeCell) return null;
+  const cat = CATEGORY_BY_KEY[activeCell.catKey];
+  const asking = state.teams[active.askingTeam];
+  const otherIdx = active.askingTeam === 0 ? 1 : 0;
+  const other = state.teams[otherIdx];
+  const usedLifelines = Object.keys(active.lifelines) as LifelineKey[];
+  const catKey = activeCell.catKey;
+  const isReversed = catKey === "reversed";
+  const isWadda7 = catKey === "wadda7";
+  const isZoom = catKey === "zoom";
+  const isLogos = catKey === "logos";
+  const isFirstLetter = catKey === "firstletter";
+  const isMoving = catKey === "moving";
+  const isOrdering = catKey === "ordering";
+  const isSounds = catKey === "sounds";
+  const isCities = catKey === "cities";
+  const hasImage = Boolean(activeCell.question.image);
+  const qhash = hashStr(activeCell.question.id);
+
+  // قيمة السؤال الفعلية (وضح شوية تقل مع كل توضيح)
+  const effectivePoints = isWadda7 ? WADDA7_STEPS[clarify] : activeCell.points;
+  const resolve = (outcome: Outcome) =>
+    dispatch({ type: "RESOLVE", outcome, pointsOverride: isWadda7 ? effectivePoints : undefined });
+
+  // زوم: مقدار التقريب حسب النقاط + نقطة ارتكاز ثابتة لكل سؤال
+  const zoomScale = activeCell.points === 200 ? 4 : activeCell.points === 400 ? 6 : 8;
+  const zoomOrigin = `${25 + (qhash % 50)}% ${25 + ((qhash >> 3) % 50)}%`;
+  const logoMask = LOGO_MASKS[qhash % LOGO_MASKS.length];
+  const movingLetters = isMoving
+    ? activeCell.question.a.replace(/\s+/g, "").split("")
+    : [];
+
+  const playAudio = () => {
+    if (plays >= MAX_AUDIO_PLAYS || playing) return;
+    if (!audioRef.current) {
+      const el = new Audio(`./audio/reversed/${activeCell.question.id}.mp3`);
+      el.onended = () => setPlaying(false);
+      el.onerror = () => setPlaying(false);
+      audioRef.current = el;
+    }
+    setPlaying(true);
+    setPlays((p) => p + 1);
+    audioRef.current.currentTime = 0;
+    audioRef.current.play().catch(() => setPlaying(false));
+  };
+
+  const playSoundEffect = () => {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(`صوت ${activeCell.question.a}`);
+      utter.lang = 'ar-SA';
+      window.speechSynthesis.speak(utter);
+    }
+  };
+
+  const total = call !== null ? CALL : stage === "main" ? MAIN : SECOND;
+  const shown = call !== null ? call : seconds;
+  const label =
+    call !== null
+      ? `مكالمة صديق — ${asking.name}`
+      : stage === "main"
+        ? `دقيقة كاملة لـ${asking.name}`
+        : stage === "second"
+          ? `١٠ ثواني لـ${other.name}`
+          : "انتهى الوقت!";
+
+  return (
+    <div className="mx-auto flex w-full max-w-4xl flex-col justify-center px-4 pb-10 pt-4 sm:pt-6 lg:min-h-[100dvh] lg:pb-4 lg:pt-4 2xl:max-w-[1560px]">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <Button
+          variant="outline"
+          className="rounded-full border-2 font-bold 2xl:h-12 2xl:text-lg"
+          data-testid="button-back-to-board"
+          onClick={() => dispatch({ type: "CLOSE" })}
+        >
+          <ArrowRight className="ml-1 h-4 w-4" /> تخطي / رجوع للوحة
+        </Button>
+        <span className="rounded-full border-2 border-card-border bg-card px-3 py-1 text-xs font-bold text-muted-foreground 2xl:text-xl">
+          الدور على: {asking.name}
+        </span>
+      </div>
+
+      <div className="sj-pop overflow-hidden rounded-3xl border-2 border-card-border bg-card sj-shadow-lg">
+        <div className="flex items-center justify-between gap-2 bg-secondary px-4 py-3 text-secondary-foreground">
+          <span className="flex items-center gap-2 text-sm font-extrabold sm:text-base 2xl:text-3xl">
+            <span aria-hidden className="text-xl 2xl:text-4xl">
+              {cat?.emoji || "🎯"}
+            </span>
+            {cat?.name || "سؤال"}
+          </span>
+          <span
+            className="sj-tick rounded-full bg-primary px-3 py-1 text-base font-black text-primary-foreground 2xl:px-5 2xl:text-3xl"
+            data-testid="text-points"
+          >
+            {effectivePoints}
+          </span>
+        </div>
+
+        <div className="px-4 py-6 sm:px-8 sm:py-8 2xl:px-14 2xl:py-10">
+          {isReversed ? (
+            <div className="flex flex-col items-center gap-3" data-testid="block-reversed-audio">
+              <p
+                dir="rtl"
+                className="break-words text-center text-2xl font-extrabold leading-relaxed text-secondary dark:text-foreground sm:text-3xl 2xl:text-5xl"
+              >
+                🎧 اسمعوا كويس… وخمّنوا الكلمة!
+              </p>
+              <p className="text-center text-sm font-bold text-muted-foreground 2xl:text-2xl">
+                الحروف منطوقة حرف حرف بالعكس — رتّبوها في دماغكوم
+              </p>
+              <Button
+                data-testid="button-play-audio"
+                onClick={playAudio}
+                disabled={plays >= MAX_AUDIO_PLAYS || playing}
+                className="sj-press h-16 rounded-full border-2 border-primary-border px-8 text-lg font-black sj-shadow 2xl:h-24 2xl:px-14 2xl:text-3xl"
+              >
+                <Volume2 className="ml-2 h-6 w-6 2xl:h-9 2xl:w-9" />
+                {playing ? "بيشتغل…" : plays === 0 ? "شغّل الصوت" : "إعادة الصوت"}
+              </Button>
+              <p className="text-xs font-extrabold text-muted-foreground 2xl:text-xl" data-testid="text-plays-left">
+                {plays >= MAX_AUDIO_PLAYS
+                  ? "خلصت الإعادة!"
+                  : plays === 0
+                    ? "تشغيلة واحدة + إعادة واحدة بس"
+                    : "متبقي إعادة واحدة"}
+              </p>
+            </div>
+          ) : isSounds ? (
+            <div className="flex flex-col items-center gap-4" data-testid="block-sounds">
+              <p dir="rtl" className="break-words text-center text-2xl font-extrabold text-secondary dark:text-foreground sm:text-3xl 2xl:text-5xl">
+                🔊 استمع إلى الصوت وخمّن ماهيته!
+              </p>
+              <Button
+                onClick={playSoundEffect}
+                className="sj-press h-16 rounded-full border-2 border-primary-border px-8 text-lg font-black sj-shadow 2xl:h-20 2xl:px-12 2xl:text-3xl"
+              >
+                <Volume2 className="ml-2 h-7 w-7" /> اضغط للاستماع للصوت 🔊
+              </Button>
+            </div>
+          ) : isCities ? (
+            <div className="flex flex-col items-center gap-3" data-testid="block-cities">
+              <div className="flex items-center gap-2 text-primary">
+                <MapPin className="h-6 w-6 sm:h-8 sm:w-8" />
+                <span className="text-base font-extrabold sm:text-lg 2xl:text-2xl">معلومات عن المدينة:</span>
+              </div>
+              <p
+                data-testid="text-question"
+                dir="rtl"
+                className="break-words text-center text-xl font-extrabold leading-relaxed text-secondary dark:text-foreground sm:text-2xl 2xl:text-4xl"
+              >
+                {activeCell.question.q}
+              </p>
+            </div>
+          ) : (
+            <p
+              data-testid="text-question"
+              dir="rtl"
+              className={cn(
+                "break-words text-center font-extrabold leading-relaxed text-secondary dark:text-foreground",
+                hasImage ? "text-xl sm:text-2xl 2xl:text-4xl" : "text-2xl sm:text-3xl 2xl:text-6xl",
+              )}
+            >
+              {activeCell.question.q}
+            </p>
+          )}
+
+          {isOrdering && (
+            <div className="mt-4 flex flex-col items-center gap-3" data-testid="block-ordering">
+              <div className="w-full max-w-xl rounded-2xl border-2 border-card-border bg-muted/30 p-4 text-center">
+                <span className="text-xs font-bold text-muted-foreground sm:text-sm 2xl:text-lg">العناصر غير مرتبة — قم بترتيبها:</span>
+                <div className="mt-3 flex flex-wrap justify-center gap-2">
+                  {activeCell.question.q.includes("[") ? (
+                    activeCell.question.q.split("[")[1]?.split("]")[0]?.split("،").map((item, idx) => (
+                      <span key={idx} className="rounded-xl border-2 border-primary/40 bg-card px-3 py-1.5 text-sm font-black text-primary shadow-sm sm:text-base 2xl:text-2xl">
+                        {item.trim()}
+                      </span>
+                    ))
+                  ) : (
+                    activeCell.question.a.split("➔").sort(() => 0.5 - ((qhash + idx) % 10) / 10).map((item, idx) => (
+                      <span key={idx} className="rounded-xl border-2 border-primary/40 bg-card px-3 py-1.5 text-sm font-black text-primary shadow-sm sm:text-base 2xl:text-2xl">
+                        {item.trim()}
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {isFirstLetter && (
+            <div className="mt-4 flex items-center justify-center gap-2" data-testid="block-first-letter">
+              <span className="text-sm font-bold text-muted-foreground 2xl:text-2xl">أول حرف من الإجابة:</span>
+              <span className="sj-pop flex h-16 w-16 items-center justify-center rounded-2xl border-4 border-primary bg-primary/10 text-4xl font-black text-primary 2xl:h-24 2xl:w-24 2xl:text-6xl">
+                {activeCell.question.letter}
+              </span>
+            </div>
+          )}
+
+          {isMoving && (
+            <div
+              className="relative mx-auto mt-4 h-48 w-full max-w-2xl overflow-hidden rounded-2xl border-2 border-dashed border-card-border bg-muted/50 p-4 2xl:h-72"
+              data-testid="block-moving-letters"
+            >
+              {movingLetters.map((ch, i) => {
+                const totalLetters = movingLetters.length;
+                const cols = Math.ceil(Math.sqrt(totalLetters * 1.5));
+                const col = i % cols;
+                const row = Math.floor(i / cols);
+                const maxRows = Math.ceil(totalLetters / cols);
+                
+                const colWidth = 82 / Math.max(cols, 1);
+                const rowHeight = 72 / Math.max(maxRows, 1);
+                
+                const baseLeft = 6 + col * colWidth;
+                const baseTop = 8 + row * rowHeight;
+                
+                const h = hashStr(`${activeCell.question.id}-${i}`);
+                const jitterLeft = (h % 10) - 5;
+                const jitterTop = ((h >> 3) % 8) - 4;
+                
+                const left = Math.max(4, Math.min(84, baseLeft + jitterLeft));
+                const top = Math.max(4, Math.min(78, baseTop + jitterTop));
+                
+                const animClass = `sj-drift-${(i % 4) + 1}`;
+                const dur = 2.8 + ((h >> 4) % 20) / 10;
+                const delay = -((h >> 2) % 25) / 10;
+
+                return (
+                  <span
+                    key={i}
+                    className={cn(
+                      "absolute text-4xl font-black text-secondary dark:text-foreground sm:text-5xl 2xl:text-7xl",
+                      animClass
+                    )}
+                    style={{
+                      left: `${left}%`,
+                      top: `${top}%`,
+                      animationDuration: `${dur}s`,
+                      animationDelay: `${delay}s`,
+                    }}
+                  >
+                    {ch}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          {hasImage && (isWadda7 || isZoom) && (
+            <div className="mt-4 flex flex-col items-center gap-3">
+              <div className="overflow-hidden rounded-2xl border-4 border-card-border bg-muted sj-shadow">
+                <img
+                  src={activeCell.question.image}
+                  alt="صورة السؤال"
+                  className={cn(
+                    "max-h-[260px] w-auto max-w-full object-contain transition-all duration-500 sm:max-h-[340px] 2xl:max-h-[500px]",
+                    isWadda7 && (clarify === 0 ? "blur-xl" : clarify === 1 ? "blur-md" : "blur-0"),
+                  )}
+                  style={
+                    isZoom
+                      ? { transform: `scale(${zoomScale})`, transformOrigin: zoomOrigin }
+                      : undefined
+                  }
+                />
+              </div>
+
+              {isWadda7 && (
+                <div className="flex flex-col items-center gap-1.5" data-testid="block-wadda7-controls">
+                  <Button
+                    data-testid="button-wadda7-more"
+                    disabled={clarify >= 2 || revealed}
+                    onClick={() => setClarify((c) => Math.min(2, c + 1))}
+                    variant="secondary"
+                    className="rounded-full border-2 font-bold 2xl:h-12 2xl:px-6 2xl:text-xl"
+                  >
+                    🔍 وضّح شوية ({clarify === 0 ? "وضّح أكتر ← ٤٠٠ نقطة" : "وضّح تماماً ← ٢٠٠ نقطة"})
+                  </Button>
+                  <span className="text-xs font-bold text-muted-foreground 2xl:text-lg">
+                    {clarify === 0
+                      ? "الصورة مغطاة بالكامل (٦٠٠ نقطة)"
+                      : clarify === 1
+                        ? "الصورة شبه واضحة (٤٠٠ نقطة)"
+                        : "الصورة واضحة تماماً (٢٠٠ نقطة)"}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {isLogos && (
+            <div className="mt-4 flex justify-center" data-testid="block-logo-mask">
+              <div className="relative overflow-hidden rounded-2xl border-4 border-card-border bg-white p-4 shadow-inner dark:bg-card">
+                <span className="text-7xl font-black sm:text-9xl 2xl:text-[12rem]">
+                  {activeCell.question.q}
+                </span>
+                {!revealed &&
+                  logoMask.map((m, i) => (
+                    <div
+                      key={i}
+                      className="absolute bg-secondary dark:bg-card"
+                      style={{ left: `${m.left}%`, top: `${m.top}%`, width: `${m.w}%`, height: `${m.h}%` }}
+                    />
+                  ))}
+              </div>
+            </div>
+          )}
+
+          <div className="mt-6 flex flex-col items-center gap-4 sm:mt-8">
+            <CircleTimer seconds={shown} total={total} label={label} paused={!running || revealed} />
+
+            {!revealed ? (
+              <Button
+                data-testid="button-reveal"
+                onClick={() => {
+                  setRevealed(true);
+                  setRunning(false);
+                }}
+                className="sj-press h-14 w-full max-w-md rounded-2xl border-2 border-primary-border text-lg font-black sj-shadow 2xl:h-20 2xl:max-w-xl 2xl:text-3xl"
+              >
+                <Eye className="ml-2 h-5 w-5 2xl:h-8 2xl:w-8" /> أظهر الإجابة
+              </Button>
+            ) : (
+              <div
+                dir="rtl"
+                data-testid="text-answer"
+                className="sj-pop w-full max-w-2xl rounded-2xl border-2 border-emerald-500/40 bg-emerald-500/10 p-4 text-center dark:bg-emerald-950/30 2xl:p-6"
+              >
+                <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300 2xl:text-xl">
+                  الإجابة الصحيحة:
+                </span>
+                <p className="mt-1 text-2xl font-black text-emerald-900 dark:text-emerald-100 sm:text-3xl 2xl:text-5xl">
+                  {activeCell.question.a}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-6 border-t-2 border-card-border pt-4">
+            <p className="mb-2 text-center text-xs font-bold text-muted-foreground 2xl:text-lg">
+              وسائل المساعدة المستخدمة للسؤال:
+            </p>
+            <div className="flex flex-wrap justify-center gap-1.5">
+              {usedLifelines.length === 0 ? (
+                <span className="text-xs text-muted-foreground 2xl:text-base">لم تُستخدم أي وسيلة</span>
+              ) : (
+                usedLifelines.map((k) => (
+                  <LifelineChip key={k} lifelineKey={k} teamName={state.teams[active.lifelines[k]!].name} />
+                ))
+              )}
+            </div>
+
+            {!revealed && (
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="button-call-friend"
+                  disabled={call !== null}
+                  onClick={() => setCall(CALL)}
+                  className="rounded-full border-2 text-xs font-bold 2xl:h-11 2xl:px-4 2xl:text-lg"
+                >
+                  <LifelineIcon name="phone" className="ml-1 h-3.5 w-3.5 2xl:h-5 2xl:w-5" />
+                  اتصال بصديق (٣٠ ث)
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {revealed && (
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:justify-center" data-testid="block-resolution-buttons">
+              <Button
+                data-testid="button-correct"
+                onClick={() => resolve("correct")}
+                className="sj-press h-14 rounded-2xl border-2 border-emerald-600 bg-emerald-600 text-lg font-black text-white hover:bg-emerald-700 sj-shadow sm:px-8 2xl:h-20 2xl:text-3xl"
+              >
+                إجابة صحيحة (+{effectivePoints})
+              </Button>
+              <Button
+                data-testid="button-wrong"
+                onClick={() => resolve("wrong")}
+                variant="destructive"
+                className="sj-press h-14 rounded-2xl border-2 border-destructive text-lg font-black sj-shadow sm:px-8 2xl:h-20 2xl:text-3xl"
+              >
+                إجابة خاطئة
+              </Button>
+              <Button
+                data-testid="button-skip"
+                onClick={() => resolve("skip")}
+                variant="outline"
+                className="rounded-2xl border-2 font-bold 2xl:h-20 2xl:text-2xl"
+              >
+                إلغاء / لا أحد
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
